@@ -1371,9 +1371,22 @@ function telaPosicoes() {
       <p class="suave nota">Vol. hist.: volatilidade dos últimos 60 pregões do ativo, anualizada. Delta e probabilidade de lucro: modelo de Black-Scholes com essa volatilidade e a taxa de juros de Configurações; a probabilidade é a de o ativo terminar além do equilíbrio no vencimento. É uma aproximação: o mercado usa a volatilidade implícita da opção, que pode ser bem diferente. Abaixo de 25% aparece em destaque.${E.semVol ? ' Sem volatilidade: ' + esc(E.semVol) + '.' : ''}</p>`
     : '<p class="suave">Nenhuma posição aberta.</p>') + `</section>
   <section class="cartao"><h2>Fechamentos</h2>` +
-  (r.realizados.length ? `<div class="rolar"><table><thead><tr><th>Data</th><th>Opção</th><th>Posição</th><th>Como encerrou</th><th class="n">Qtde</th><th class="n">Prêmio médio de entrada</th><th class="n">Preço de saída</th><th class="n">Bruto</th><th class="n">Custos</th><th class="n">Líquido</th></tr></thead><tbody>` +
-    r.realizados.slice().reverse().map(x => `<tr><td>${dataBR(x.dataHora)}</td><td>${esc(x.ticker)}</td><td>${x.posicao}</td><td>${x.evento === 'po' ? 'Virou pó' : x.evento === 'exercicio' ? 'Exercida' : x.posicao === 'vendida' ? 'Recompra' : 'Venda'}</td><td class="n">${fmt(x.qtd, 0)}</td><td class="n">${fmt(x.pmEntrada, 3)}</td><td class="n">${fmt(x.precoSaida)}</td>
-      <td class="n">${fmt(x.bruto)}</td><td class="n">${fmt(x.custos)}</td><td class="n ${x.liquido < 0 ? 'neg' : 'pos'}">${fmt(x.liquido)}</td></tr>`).join('') + '</tbody></table></div>'
+  (r.realizados.length ? (() => {
+    // trava amarrada: as pernas aparecem juntas, com o resultado da operação inteira; % sobre o prêmio líquido pago (ou recebido)
+    const est = Nucleo.estruturaDaSerie(E.dados), ests = E.dados.estruturas || {}, grupos = [], porChave = {};
+    r.realizados.slice().reverse().forEach(x => { const id = est[x.ticker], k = id && ests[id] ? 'e:' + id : 's:' + grupos.length;
+      if (!porChave[k]) { porChave[k] = { id: id && ests[id] ? id : null, itens: [] }; grupos.push(porChave[k]); } porChave[k].itens.push(x); });
+    const base = l => Math.abs(l.reduce((t, x) => t + (x.posicao === 'comprada' ? 1 : -1) * x.pmEntrada * x.qtd, 0));
+    const pctTd = (liq, b) => { const v = b > 0 ? liq / b : null; return `<td class="n ${v === null ? '' : v < 0 ? 'neg' : 'pos'}">${v === null ? '' : (v > 0 ? '+' : '') + fmt(v * 100, 1) + '%'}</td>`; };
+    const linha = (x, perna) => `<tr><td class="${perna ? 'perna' : ''}">${dataBR(x.dataHora)}</td><td>${esc(x.ticker)}</td><td>${x.posicao}</td><td>${x.evento === 'po' ? 'Virou pó' : x.evento === 'exercicio' ? 'Exercida' : x.posicao === 'vendida' ? 'Recompra' : 'Venda'}</td><td class="n">${fmt(x.qtd, 0)}</td><td class="n">${fmt(x.pmEntrada, 3)}</td><td class="n">${fmt(x.precoSaida)}</td>
+      <td class="n">${fmt(x.bruto)}</td><td class="n">${fmt(x.custos)}</td><td class="n ${x.liquido < 0 ? 'neg' : 'pos'}">${fmt(x.liquido)}</td>${perna ? '<td></td>' : pctTd(x.liquido, x.pmEntrada * x.qtd)}</tr>`;
+    return `<div class="rolar"><table data-agrupada="1"><thead><tr><th>Data</th><th>Opção</th><th>Posição</th><th>Como encerrou</th><th class="n">Qtde</th><th class="n">Prêmio médio de entrada</th><th class="n">Preço de saída</th><th class="n">Bruto</th><th class="n">Custos</th><th class="n">Líquido</th><th class="n" data-dica="Resultado líquido sobre o prêmio pago na entrada (na trava, sobre o débito líquido: compra menos venda).">Resultado %</th></tr></thead><tbody>` +
+      grupos.map(g => { if (!g.id) return linha(g.itens[0], false);
+        const soma = c => g.itens.reduce((t, x) => t + x[c], 0), liq = soma('liquido');
+        return `<tr class="grp"><td>${dataBR(g.itens[0].dataHora)}</td><td colspan="6"><strong>${esc(ests[g.id].nome)}</strong> <span class="suave">· ${esc([...new Set(g.itens.map(x => x.ticker))].join(' + '))} · débito ${fmt(base(g.itens))}</span></td>
+          <td class="n">${fmt(soma('bruto'))}</td><td class="n">${fmt(soma('custos'))}</td><td class="n ${liq < 0 ? 'neg' : 'pos'}" style="font-weight:600">${fmt(liq)}</td>${pctTd(liq, base(g.itens)).replace('<td class="n', '<td style="font-weight:600" class="n')}</tr>` +
+          g.itens.map(x => linha(x, true)).join(''); }).join('') + '</tbody></table></div>';
+  })()
     : '<p class="suave">Nenhum fechamento ainda.</p>') + '</section>';
   return h;
 }
