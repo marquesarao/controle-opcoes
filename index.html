@@ -196,6 +196,8 @@ nav button.btn-topo[data-ac=cot-todos]{display:inline-flex;align-items:center;ga
 body.offline header{box-shadow:inset 0 -3px 0 #E0A040}body.offline #arquivo{color:#E0A040;font-weight:600}
 #arquivo .pt{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:1px;background:#3FA36B}
 #arquivo .pt-grav{background:#0A6ED1}#arquivo .pt-pend,#arquivo .pt-off{background:#E0A040}#arquivo .pt-err{background:#BB0000}
+.seta{all:unset;cursor:pointer;display:inline-grid;place-items:center;width:22px;height:22px;margin:0 6px 0 -4px;border-radius:4px;color:var(--suave);font-size:13px}
+.seta:hover{background:rgba(0,0,0,.06)}.seta:focus-visible{outline:3px solid var(--azul);outline-offset:1px}
 </style>
 </head>
 <body>
@@ -1383,9 +1385,10 @@ function telaPosicoes() {
     return `<div class="rolar"><table data-agrupada="1"><thead><tr><th>Data</th><th>Opção</th><th>Posição</th><th>Como encerrou</th><th class="n">Qtde</th><th class="n">Prêmio médio de entrada</th><th class="n">Preço de saída</th><th class="n">Bruto</th><th class="n">Custos</th><th class="n">Líquido</th><th class="n" data-dica="Resultado líquido sobre o prêmio pago na entrada (na trava, sobre o débito líquido: compra menos venda).">Resultado %</th></tr></thead><tbody>` +
       grupos.map(g => { if (!g.id) return linha(g.itens[0], false);
         const soma = c => g.itens.reduce((t, x) => t + x[c], 0), liq = soma('liquido');
-        return `<tr class="grp"><td>${dataBR(g.itens[0].dataHora)}</td><td colspan="6"><strong>${esc(ests[g.id].nome)}</strong> <span class="suave">· ${esc([...new Set(g.itens.map(x => x.ticker))].join(' + '))} · débito ${fmt(base(g.itens))}</span></td>
+        const aberta = (E.fechAbertas || new Set()).has(g.id);
+        return `<tr class="grp clicavel" data-fech-tog="${esc(g.id)}" title="${aberta ? 'Fechar' : 'Ver as pernas'}"><td><button class="seta" data-fech-tog="${esc(g.id)}" aria-expanded="${aberta}" aria-label="${aberta ? 'Fechar' : 'Ver as pernas de'} ${esc(ests[g.id].nome)}">${aberta ? '▾' : '▸'}</button>${dataBR(g.itens[0].dataHora)}</td><td colspan="6"><strong>${esc(ests[g.id].nome)}</strong> <span class="suave">· ${esc([...new Set(g.itens.map(x => x.ticker))].join(' + '))} · débito ${fmt(base(g.itens))}</span></td>
           <td class="n">${fmt(soma('bruto'))}</td><td class="n">${fmt(soma('custos'))}</td><td class="n ${liq < 0 ? 'neg' : 'pos'}" style="font-weight:600">${fmt(liq)}</td>${pctTd(liq, base(g.itens)).replace('<td class="n', '<td style="font-weight:600" class="n')}</tr>` +
-          g.itens.map(x => linha(x, true)).join(''); }).join('') + '</tbody></table></div>';
+          (aberta ? g.itens.map(x => linha(x, true)).join('') : ''); }).join('') + '</tbody></table></div>';
   })()
     : '<p class="suave">Nenhum fechamento ainda.</p>') + '</section>';
   return h;
@@ -1855,6 +1858,8 @@ document.addEventListener('pointerup', () => { if (!botaoPressionado) return; bo
   setTimeout(() => { if (renderPendente) { renderPendente = false; render(); } }, 0); }, true);
 document.addEventListener('click', async ev => {
   const b = ev.target.closest('button');
+  const fx = ev.target.closest('[data-fech-tog]');
+  if (fx && !ev.target.closest('input,select,a')) { const id = fx.dataset.fechTog, st = E.fechAbertas || (E.fechAbertas = new Set()); st.has(id) ? st.delete(id) : st.add(id); render(); return; }
   if (!b) { const tr = ev.target.closest('tr[data-linha-payoff]');
     if (tr && !ev.target.closest('input,select,a,textarea') && !String(window.getSelection() || '')) { E.payoff = tr.dataset.linhaPayoff; render(); }
     return; }
