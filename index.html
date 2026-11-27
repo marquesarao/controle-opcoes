@@ -291,6 +291,26 @@ const Nucleo = (() => {
 
   // Estruturas (travas e outras montagens): ordens amarradas pelo usuário. Cada série pertence à estrutura da sua
   // ordem amarrada mais recente. resumoEstrutura calcula, no vencimento, ganho e perda máximos e pontos de equilíbrio.
+  // Travas não amarradas: duas séries do mesmo ativo, tipo e vencimento, abertas no mesmo dia com a mesma
+  // quantidade, uma comprada e a outra vendida, de strikes diferentes, sem estrutura. Alta = a comprada tem o
+  // strike menor (vale para call e para put). config.naoTrava guarda os pares que o usuário disse que não são trava.
+  function travasSoltas(dados) {
+    const est = dados.estruturas || {}, series = dados.series || {}, ign = new Set((dados.config || {}).naoTrava || []), porTicker = {};
+    dados.ordens.slice().sort((a, b) => a.dataHora.localeCompare(b.dataHora)).forEach(o => { if (o.classe !== 'acao') (porTicker[o.ticker] = porTicker[o.ticker] || []).push(o); });
+    const cand = Object.entries(porTicker).filter(([t, os]) => !os.some(o => o.estrutura && est[o.estrutura]) && series[t] && series[t].strike > 0 && series[t].ativo)
+      .map(([t, os]) => ({ t, s: series[t], abre: os[0] })).sort((a, b) => a.t.localeCompare(b.t));
+    const out = [], usados = new Set();
+    cand.forEach(a => cand.forEach(b => {
+      if (a.t >= b.t || usados.has(a.t) || usados.has(b.t)) return;
+      if (a.s.ativo !== b.s.ativo || a.s.tipo !== b.s.tipo || a.s.vencimento !== b.s.vencimento || a.s.strike === b.s.strike) return;
+      if (a.abre.lado === b.abre.lado || a.abre.qtd !== b.abre.qtd || a.abre.dataHora.slice(0, 10) !== b.abre.dataHora.slice(0, 10)) return;
+      const chave = a.t + '+' + b.t; if (ign.has(chave)) return;
+      const comp = a.abre.lado === 'C' ? a : b, vend = comp === a ? b : a;
+      usados.add(a.t); usados.add(b.t);
+      out.push({ chave, tickers: [comp.t, vend.t], nome: `Trava de ${comp.s.strike < vend.s.strike ? 'alta' : 'baixa'} ${a.s.ativo}`, data: comp.abre.dataHora.slice(0, 10) });
+    }));
+    return out;
+  }
   function estruturaDaSerie(dados) {
     const m = {}, est = dados.estruturas || {};
     dados.ordens.slice().sort((a, b) => a.dataHora.localeCompare(b.dataHora)).forEach(o => { if (o.estrutura && est[o.estrutura]) m[o.ticker] = o.estrutura; });
@@ -689,7 +709,7 @@ const Nucleo = (() => {
       estrategias: ['Renda: venda coberta', 'Renda: venda de put', 'Proteção', 'Rolagem', 'Outra'] },
     ativos: {}, series: {}, ordens: [], eventos: [], carteira: [], cotacoes: {}, diario: {}, estruturas: {}, aportes: [], caixa: null });
 
-  return { RE_OPCAO, RE_ACAO, numBR, classe, tipoDe, vencimentoDe, parseOrdens, separarNovas, casarHoraDiferente, estruturaDaSerie, resumoEstrutura, equilibrios, direcaoDe, probLucro, controleCapital, calcular, resumo, dadosVazios, chave, corrigirVencimentos, carteiraAtual, cobertura, folga, atencao, estrategias, efeitoExercicio, caixaAtual, normCdf, volHist, blackScholes, cadeias, destinosRolagem, BASE_LEGADA };
+  return { travasSoltas, RE_OPCAO, RE_ACAO, numBR, classe, tipoDe, vencimentoDe, parseOrdens, separarNovas, casarHoraDiferente, estruturaDaSerie, resumoEstrutura, equilibrios, direcaoDe, probLucro, controleCapital, calcular, resumo, dadosVazios, chave, corrigirVencimentos, carteiraAtual, cobertura, folga, atencao, estrategias, efeitoExercicio, caixaAtual, normCdf, volHist, blackScholes, cadeias, destinosRolagem, BASE_LEGADA };
 })();
 /*NUCLEO-FIM*/
 </script>
@@ -799,6 +819,15 @@ function mesclar(baseTxt, local, remotoBruto) {
           const aq = !igual(L[c], B[c]), la = !igual(R[c], B[c]);
           if (aq && la && !igual(L[c], R[c])) return null;
           const v = aq ? L[c] : R[c]; if (v !== undefined) o[c] = v;
+        }
+        out[k] = o;
+      } else if ([base[k], local[k], remoto[k]].every(a => Array.isArray(a) && a.every(x => x && x.id))) {
+        // listas com id (ordens, aportes…): junta item a item; só é choque se o mesmo item mudou dos dois lados
+        const mapa = a => Object.fromEntries(a.map(x => [x.id, x])), B = mapa(base[k]), L = mapa(local[k]), R = mapa(remoto[k]), o = [];
+        for (const id of new Set([...remoto[k].map(x => x.id), ...local[k].map(x => x.id), ...base[k].map(x => x.id)])) {
+          const aq = !igual(L[id], B[id]), la = !igual(R[id], B[id]);
+          if (aq && la && !igual(L[id], R[id])) return null;
+          const v = aq ? L[id] : R[id]; if (v !== undefined) o.push(v);
         }
         out[k] = o;
       } else return null;
@@ -978,6 +1007,14 @@ function avisosCobertura(dados = E.dados) {
 }
 
 // ---------- telas ----------
+function amarrarTickers(tickers, nome) {
+  const d = E.dados; d.estruturas = d.estruturas || {};
+  const usados = new Set(d.ordens.map(o => o.estrutura).filter(Boolean));
+  let id = Object.keys(d.estruturas).find(k => d.estruturas[k].nome === nome && !usados.has(k));   // reaproveita estrutura que ficou sem ordens
+  if (!id) { id = 'e' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5); d.estruturas[id] = { nome, criadaEm: agoraISO().slice(0, 16) }; }
+  d.ordens.forEach(o => { if (tickers.includes(o.ticker)) o.estrutura = id; });
+  return id;
+}
 function telaInicial() {
   const con = conexao(), erro = E.erro ? `<p class="aviso">${esc(E.erro)}</p>` : '';
   if (E.carregando) return `<section class="cartao"><h1>Abrindo a planilha…</h1><p class="suave">Buscando os seus dados na planilha Google.</p></section>`;
@@ -1483,6 +1520,8 @@ function telaPainel() {
   const maxG = abertas.some(o => o.maxGanho === Infinity) ? Infinity : abertas.reduce((t, o) => t + (o.maxGanho || 0), 0);
   const iM = mesesNav.indexOf(m), ant = mesesNav[iM - 1], prox = mesesNav[iM + 1];
   const semCapital = !K.aportes.length, T = K.tamanho, pp = v => K.patrimonio > 0 ? pct(v / K.patrimonio) : '';
+  Nucleo.travasSoltas(d).forEach(t => at.unshift({ nivel: 'info', rotulo: 'Trava não amarrada', texto: `${t.tickers.join(' + ')} parecem ser uma ${t.nome} montada em ${dataBR(t.data)}.`,
+    acoes: `<button class="btn mini" data-trava-ok="${esc(t.tickers.join(','))}" data-trava-nome="${esc(t.nome)}">Amarrar</button><button class="btn sec mini" data-trava-nao="${esc(t.chave)}">Não é trava</button>` }));
   if (K.patrimonio > 0) {
     if (T.acimaOp.length) at.push({ nivel: 'perto', rotulo: 'Acima do tamanho', texto: `${T.acimaOp.length === 1 ? '1 operação passa' : T.acimaOp.length + ' operações passam'} do limite de ${brl(T.limOp)} por operação (${pp(T.limOp)} do patrimônio):`,
       chips: T.acimaOp.slice().sort((a, b) => b.emUso - a.emUso).map(o => [o.nome, pp(o.emUso)]) });
@@ -1521,7 +1560,7 @@ function telaPainel() {
     (c.faltaCalls > 0 ? `<div class="kpi"><div class="suave">Calls vendidas sem cobertura</div><div class="v neg">${fmt(c.faltaCalls, 0)}</div><div class="suave">sem ação nem call comprada · veja a aba Carteira</div></div>` : '') +
     (ra.n > 0 ? `<div class="kpi"><div class="suave">Ações: resultado em aberto</div><div class="v ${ra.comCotacao ? sg(ra.total) : ''}">${ra.comCotacao ? brl(ra.total) : 'sem cotação'}</div><div class="suave">fora do controle de capital de opções</div></div>` : '') + `</div>`;
   h += `<section class="cartao"><h2>Precisa de atenção</h2>` +
-  (at.length ? at.map(a => `<div class="acoes" style="align-items:baseline;gap:8px 16px"><span class="tag" style="${cor[a.nivel]}">${esc(a.rotulo)}</span><span>${esc(a.texto)}</span>${a.chips ? `<div class="chips">${a.chips.map(([n, v]) => `<span class="chip">${esc(n)} <b>${esc(v)}</b></span>`).join('')}</div>` : ''}</div>`).join('')
+  (at.length ? at.map(a => `<div class="acoes" style="align-items:baseline;gap:8px 16px"><span class="tag" style="${cor[a.nivel]}">${esc(a.rotulo)}</span><span>${esc(a.texto)}</span>${a.acoes ? `<span class="acoes" style="gap:6px">${a.acoes}</span>` : ''}${a.chips ? `<div class="chips">${a.chips.map(([n, v]) => `<span class="chip">${esc(n)} <b>${esc(v)}</b></span>`).join('')}</div>` : ''}</div>`).join('')
     : '<p class="suave">Nada pedindo atenção agora.</p>') + `</section>`;
   const abertasT = abertas.slice().sort((a, b) => b.emUso - a.emUso);
   if (K.patrimonio > 0) { const livreUso = T.limUso - K.emUso;
@@ -1904,7 +1943,10 @@ document.addEventListener('click', async ev => {
       const base = Date.now().toString(36);
       (P.ajustes || []).forEach(a => { const o = E.dados.ordens.find(x => x.id === a.id); if (o) { o.dataHora = a.para; o.origem = 'corretora'; } });
       P.ordens.forEach((o, i) => E.dados.ordens.push({ id: base + '-' + i, dataHora: o.dataHora, ticker: o.ticker, lado: o.lado, qtd: o.qtd, preco: o.preco, custo: o.custo, ...(o.classe === 'acao' ? { classe: 'acao' } : {}), origem: o.manual ? 'manual' : 'corretora' }));
-      E.pendentes = null; E.lidasInfo = P.ordens.length + ' ordens gravadas' + ((P.ajustes || []).length ? `, ${P.ajustes.length} com a hora corrigida.` : '.'); if ($('#colar')) $('#colar').value = '';
+      const novasT = new Set(P.ordens.map(o => o.ticker)), auto = Nucleo.travasSoltas(E.dados).filter(t => t.tickers.some(x => novasT.has(x)));
+      auto.forEach(t => amarrarTickers(t.tickers, t.nome));
+      E.pendentes = null; E.lidasInfo = P.ordens.length + ' ordens gravadas' + ((P.ajustes || []).length ? `, ${P.ajustes.length} com a hora corrigida.` : '.') +
+        (auto.length ? ' Amarrada automaticamente: ' + auto.map(t => `${t.nome} (${t.tickers.join(' + ')})`).join('; ') + '.' : ''); if ($('#colar')) $('#colar').value = '';
       await salvar();
     }
     else if (b.dataset.payoff) { E.payoff = b.dataset.payoff; }
@@ -1924,6 +1966,8 @@ document.addEventListener('click', async ev => {
       if (!a || !confirm(`Excluir o lançamento de ${brl(a.valor)} em ${dataBR(a.data)}?`)) return;
       E.dados.aportes = E.dados.aportes.filter(x => x !== a); await salvar();
     }
+    else if (b.dataset.travaOk) { amarrarTickers(b.dataset.travaOk.split(','), b.dataset.travaNome); await salvar(); E.bkp.msg = `${b.dataset.travaNome} amarrada.`; }
+    else if (b.dataset.travaNao) { const c = E.dados.config; c.naoTrava = [...new Set([...(c.naoTrava || []), b.dataset.travaNao])]; await salvar(); }
     else if (b.dataset.ac === 'amarrar') {
       const d = E.dados, sel = d.ordens.filter(o => (E.sel || new Set()).has(o.id));
       if (sel.length < 2) { alert('Marque pelo menos duas ordens para amarrar.'); return; }
